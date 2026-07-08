@@ -1,0 +1,78 @@
+spring:
+
+  datasource:
+    # ${VAR:default} syntax — Spring reads the environment variable VAR.
+    # If VAR is not set (local dev), falls back to the default after the colon.
+    # In Docker Compose the env vars are set explicitly, overriding these defaults.
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://localhost:3306/task_scheduler?createDatabaseIfNotExist=true&useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true}
+    username: ${SPRING_DATASOURCE_USERNAME:root}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+
+  jpa:
+    hibernate:
+      ddl-auto: update   # adds new columns automatically; never drops existing ones
+    show-sql: false      # silenced in Docker; enable locally if needed
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQLDialect
+        format_sql: false
+
+server:
+  port: 8080
+
+# ─── Spring Boot Actuator ─────────────────────────────────────────────────────
+#
+# Actuator adds /actuator/* endpoints that expose operational information about
+# the running application — no extra code required.
+#
+# By default, only /actuator/health and /actuator/info are exposed over HTTP.
+# The 'include' list below adds 'metrics' as well.
+#
+# Endpoints:
+#   GET /actuator/health
+#     → { status: "UP", components: { db: {...}, redis: {...}, diskSpace: {...} } }
+#     Actuator auto-detects your DataSource and RedisTemplate beans and adds
+#     health contributors for both. show-details: always exposes the full state.
+#
+#   GET /actuator/info
+#     → { app: { name, description, version } }
+#     Populated from the info.app.* keys below.
+#
+#   GET /actuator/metrics
+#     → list of available metric names
+#
+#   GET /actuator/metrics/{name}
+#     → current value for that metric
+#     Useful metrics: jvm.memory.used, http.server.requests, hikaricp.connections
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, metrics
+      base-path: /actuator
+  endpoint:
+    health:
+      show-details: always   # include DB + Redis component details, not just "UP"/"DOWN"
+  info:
+    env:
+      enabled: true          # expose info.* keys from this file via /actuator/info
+
+# ─── Application info (surfaced by /actuator/info) ───────────────────────────
+info:
+  app:
+    name: Task Scheduler
+    description: >
+      Distributed task scheduling system with Redis-backed queue, worker heartbeat,
+      distributed locking, exponential retry, dead-letter queue, and leader election.
+    version: 1.0.0
+    phases: "Phase 1-7 complete"
+
+logging:
+  level:
+    com.taskscheduler: INFO   # INFO in Docker; switch to DEBUG locally if needed

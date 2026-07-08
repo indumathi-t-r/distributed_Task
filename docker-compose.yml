@@ -1,0 +1,109 @@
+services:
+
+  # ─── MySQL 8 ───────────────────────────────────────────────────────────────
+  #
+  # healthcheck — Docker waits until mysqladmin reports "alive" before marking
+  # the service healthy. The backend depends_on condition: service_healthy ensures
+  # Spring Boot only starts after MySQL is ready to accept connections.
+  # Without this, the backend starts, tries to connect during Hibernate schema init,
+  # fails because MySQL is still initializing, and crashes.
+  mysql:
+    image: mysql:8.0
+    container_name: task-scheduler-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: task_scheduler
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - task-net
+
+  # ─── Redis 7 ───────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: task-scheduler-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - task-net
+
+  # ─── Spring Boot Backend ───────────────────────────────────────────────────
+  #
+  # Environment variables override the ${VAR:default} placeholders in application.yml.
+  # All services share task-net so they resolve each other by service name.
+  # depends_on with condition: service_healthy means Docker Compose won't start
+  # this container until BOTH mysql and redis pass their healthchecks.
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: task-scheduler-backend
+    environment:
+      SPRING_DATASOURCE_URL: "jdbc:mysql://mysql:3306/task_scheduler?createDatabaseIfNotExist=true&useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true"
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: root
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+    ports:
+      - "8080:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    networks:
+      - task-net
+
+  # ─── React Frontend (Nginx) ────────────────────────────────────────────────
+  #
+  # Built from frontend/Dockerfile (Vite build → Nginx serve).
+  # nginx.conf proxies /api/* and /actuator/* to the backend service.
+  # Nginx starts after backend is healthy so users don't land on a broken UI.
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: task-scheduler-frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - task-net
+
+# ─── Volumes ───────────────────────────────────────────────────────────────
+# Named volumes persist across "docker compose down" and are only removed
+# by "docker compose down -v".
+volumes:
+  mysql_data:
+  redis_data:
+
+# ─── Network ───────────────────────────────────────────────────────────────
+# A dedicated bridge network isolates these containers from other Docker workloads.
+# Docker's embedded DNS resolves service names to container IPs automatically.
+networks:
+  task-net:
+    driver: bridge
