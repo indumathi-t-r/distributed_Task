@@ -16,6 +16,7 @@ A distributed task scheduling system built with Spring Boot, Redis, MySQL, and R
 8. [Failure Scenarios Handled](#8-failure-scenarios-handled)
 9. [Trade-offs](#9-trade-offs)
 10. [Future Improvements](#10-future-improvements)
+11. [Azure Deployment](#11-azure-deployment)
 
 ---
 
@@ -473,3 +474,82 @@ Add per-client rate limiting on task creation to prevent queue flooding.
 - Task dependency graph (task B runs after task A succeeds)
 - Bulk operations (cancel all PENDING tasks)
 - CSV export of task history
+
+---
+
+## 11. Azure Deployment
+
+The system has been deployed end-to-end on Microsoft Azure (August 2026) and
+verified live: task submission → Redis queue → worker execution → status
+polling, plus the retry/dead-letter path, worker heartbeats, and leader
+election — all against the cloud-hosted instance.
+
+### Deployed architecture
+
+```
+                  ┌─────────────────────────────────────────────────┐
+                  │            Azure (rg-task-scheduler)             │
+                  │                                                 │
+                  │  ┌─ Container Apps environment (eastus) ──────┐ │
+                  │  │  ┌─ Container App: 1 replica ────────────┐ │ │
+Internet ─HTTPS─► │  │  │  ┌──────────────┐   ┌─────────────┐   │ │ │
+ (managed ingress │  │  │  │ Spring Boot  │──►│   Redis     │   │ │ │
+  + auto TLS)     │  │  │  │ 0.5vCPU/1Gi  │   │  7-alpine   │   │ │ │
+                  │  │  │  └──────┬───────┘   │ (sidecar)   │   │ │ │
+                  │  │  │         │ localhost:6379 ─────────┘   │ │ │
+                  │  │  └─────────┼─────────────────────────────┘ │ │
+                  │  └────────────┼───────────────────────────────┘ │
+                  │      JDBC+TLS │              telemetry           │
+                  │               ▼                  ▼               │
+                  │  Azure Database for MySQL   Application Insights │
+                  │  Flexible Server B1ms       + Log Analytics      │
+                  │  (westus2, free tier)                            │
+                  │                                                 │
+                  │  Azure Container Registry (Basic) — image store  │
+                  └─────────────────────────────────────────────────┘
+```
+
+| Concern | Azure service | Notes |
+|---|---|---|
+| Compute | **Azure Container Apps** | Multi-container app: Spring Boot + Redis sidecar; `minReplicas: 1` because the `@Scheduled` loops must stay alive (scale-to-zero would stop task processing) |
+| Task state | **Azure Database for MySQL — Flexible Server** (B1ms) | Managed MySQL, TLS enforced (`sslMode=REQUIRED`); 12-month free tier |
+| Queue / locks / heartbeats / election | **Self-hosted Redis** (`redis:7-alpine` sidecar) | ⚠️ Deliberately NOT Azure Cache for Redis (no free tier). Reached at `localhost:6379` inside the replica, never exposed externally |
+| Telemetry | **Application Insights** (Java agent, `-javaagent`) | Auto-instruments HTTP/JDBC/Redis calls with zero code changes |
+| Image registry | **Azure Container Registry** (Basic) | Image cross-built locally for `linux/amd64` (ACR Tasks is disabled on free subscriptions) |
+
+### Being upfront about the Redis choice
+
+Redis here is **self-hosted on Azure infrastructure, not the managed Azure
+Cache for Redis service** — chosen because the managed service has no free
+tier. This is safe *for this particular system* because MySQL is the source
+of truth and Redis holds only disposable coordination state: if the replica
+restarts and Redis state is lost, `TaskRecoveryService` re-queues everything
+from MySQL. The limitation: each replica has its own Redis, so cross-replica
+leader election/locking would require moving Redis to a shared internal
+Container App (a config change — the env vars already support host/port/
+password/TLS) or the managed service.
+
+### Deployment automation & docs
+
+- [`deploy/azure-deploy.sh`](deploy/azure-deploy.sh) — full provisioning via
+  Azure CLI (idempotent; secrets stored as Container Apps secrets, referenced
+  via `secretref:`, never hardcoded)
+- [`deploy/azure-teardown.sh`](deploy/azure-teardown.sh) — deletes the whole
+  resource group so nothing keeps billing
+- [`deploy/AZURE.md`](deploy/AZURE.md) — full architecture rationale, free-tier
+  cost math, and the verification runbook
+
+### Live verification results (captured before teardown)
+
+```
+GET  /actuator/health          → {"status":"UP"} with db: UP (MySQL), redis: UP (7.4.10)
+POST /api/tasks                → 201 Created, status PENDING
+GET  /api/tasks/{id}           → PENDING → SUCCESS in ~10 s
+GET  /api/workers              → 1 live worker heartbeat (IDLE/BUSY)
+GET  /api/leader               → isLeader: true, leaderTtlSeconds: 24
+POST /api/tasks (type FAIL)    → RETRY path → DEAD + dead-letter queue
+```
+
+The deployment is **torn down after verification** to stay within Azure's
+free tiers (the demo endpoint is therefore not permanently live). It can be
+fully re-created in ~20 minutes with a single `./deploy/azure-deploy.sh`.

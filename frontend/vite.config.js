@@ -21,12 +21,16 @@ import react from '@vitejs/plugin-react'
 // This proxy only works in development. In production you'd deploy both behind
 // the same nginx reverse proxy or configure CORS headers on the Spring Boot side.
 
+// The proxy target is configurable so the same dev server can point at either
+// a local backend (default) or a deployed one:
+//   npm run dev                                              → localhost:8080
+//   VITE_API_TARGET=https://<app>.azurecontainerapps.io npm run dev  → Azure
 export default defineConfig({
   plugins: [react()],
   server: {
     proxy: {
       '/api': {
-        target: 'http://localhost:8080',
+        target: process.env.VITE_API_TARGET || 'http://localhost:8080',
         changeOrigin: true,
       },
     },

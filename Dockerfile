@@ -33,8 +33,20 @@ WORKDIR /app
 # *.jar matches the versioned filename (e.g. task-scheduler-0.0.1-SNAPSHOT.jar).
 COPY --from=builder /app/target/*.jar app.jar
 
+# ─── Application Insights Java agent ─────────────────────────────────────────
+#
+# The agent auto-instruments the app at JVM startup (bytecode instrumentation):
+# HTTP requests, JDBC calls, Lettuce/Redis commands, logs, and JVM metrics all
+# flow to Azure Application Insights — zero code changes required.
+#
+# It activates ONLY when the APPLICATIONINSIGHTS_CONNECTION_STRING environment
+# variable is set (Azure Container Apps sets it from a secret). Locally, with
+# no connection string, the agent logs a note and disables itself — harmless.
+ARG APPINSIGHTS_AGENT_VERSION=3.6.2
+ADD https://github.com/microsoft/ApplicationInsights-Java/releases/download/${APPINSIGHTS_AGENT_VERSION}/applicationinsights-agent-${APPINSIGHTS_AGENT_VERSION}.jar /app/applicationinsights-agent.jar
+
 EXPOSE 8080
 
 # exec form (JSON array) — runs Java directly as PID 1, not wrapped in a shell.
 # This means Docker SIGTERM goes directly to the JVM, enabling graceful shutdown.
-ENTRYPOINT ["java", "-jar", "app.jar"]
+ENTRYPOINT ["java", "-javaagent:/app/applicationinsights-agent.jar", "-jar", "app.jar"]

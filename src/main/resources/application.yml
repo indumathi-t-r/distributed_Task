@@ -13,6 +13,11 @@ spring:
     redis:
       host: ${SPRING_DATA_REDIS_HOST:localhost}
       port: ${SPRING_DATA_REDIS_PORT:6379}
+      # Azure Cache for Redis requires an access key and TLS (port 6380).
+      # Both default to off so local docker-compose keeps working unchanged.
+      password: ${SPRING_DATA_REDIS_PASSWORD:}
+      ssl:
+        enabled: ${SPRING_DATA_REDIS_SSL_ENABLED:false}
 
   jpa:
     hibernate:
